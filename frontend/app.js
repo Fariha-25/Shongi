@@ -323,7 +323,10 @@ function render() {
   if (active && current === 'check-ins') decorateContacts(main, calls, session?.account.id);
   if (current === 'food') {
     showFoodDiary(main, session?.account.id);
-    main.querySelector('.page-content')?.insertAdjacentHTML('afterbegin', backHome);
+    const pageContent = main.querySelector('.page-content');
+    if (pageContent) {
+      pageContent.insertAdjacentHTML('afterbegin', `<div class="page-bar">${backHome}<a class="button secondary hotline-link" href="tel:16469" aria-label="Call Shwapno hotline 16469">${icon('phone')}<span>Shwapno · 16469</span></a></div>`);
+    }
   }
   if (current === 'games') {
     showMemoryGame(main);
