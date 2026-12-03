@@ -22,6 +22,34 @@ export function saveEmergencyContact(accountId, name, phone) {
   return value;
 }
 
+export function getDemoChecklist(timezone = 'Asia/Dhaka') {
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: timezone }).format(new Date());
+  const [year, month, day] = today.split('-').map(Number);
+  const utcToday = new Date(Date.UTC(year, month - 1, day));
+  const mondayOffset = (utcToday.getUTCDay() + 6) % 7;
+  const saved = stored('shongi.adherence.demo');
+  return Array.from({ length: 7 }, (_, index) => {
+    const instant = new Date(Date.UTC(year, month - 1, day - mondayOffset + index));
+    const date = instant.toISOString().slice(0, 10);
+    const label = new Intl.DateTimeFormat('en', { weekday: 'short', timeZone: 'UTC' }).format(instant);
+    return {
+      date,
+      label,
+      isToday: date === today,
+      isFuture: date > today,
+      takenOnTime: Boolean(saved[date]),
+    };
+  });
+}
+
+export function setDemoChecklistDay(date, taken) {
+  const key = 'shongi.adherence.demo';
+  const saved = stored(key);
+  if (taken) saved[date] = true;
+  else delete saved[date];
+  localStorage.setItem(key, JSON.stringify(saved));
+}
+
 const preferences = stored('shongi.reading');
 const options = { large: 'Larger text', contrast: 'Higher contrast', still: 'Less motion' };
 function applyReading() {

@@ -37,6 +37,13 @@ const schema = `
     contact_name text NOT NULL,
     scheduled_at timestamptz NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS daily_adherence (
+    account_id uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    scheduled_date date NOT NULL,
+    taken_on_time boolean NOT NULL DEFAULT true,
+    marked_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (account_id, scheduled_date)
+  );
   CREATE INDEX IF NOT EXISTS medications_account_idx ON medications(account_id);
   CREATE INDEX IF NOT EXISTS check_ins_account_time_idx ON check_ins(account_id, scheduled_at);
 `;

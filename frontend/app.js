@@ -1,4 +1,4 @@
-import { mountDay, stopDay, readingSettings, decorateContacts, getEmergencyContact, saveEmergencyContact } from './comfort.js';
+import { mountDay, stopDay, readingSettings, decorateContacts, getEmergencyContact, saveEmergencyContact, getDemoChecklist, setDemoChecklistDay } from './comfort.js';
 import { greeting, mountCompanionPlayer } from './companion-player.js';
 import { showFoodDiary, showMemoryGame } from './daily-activities.js';
 
@@ -107,12 +107,14 @@ function demoData() {
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Dhaka' }).format(new Date());
   const sampleCall = new Date(today + 'T16:00:00+06:00');
   return {
+    date: today,
     medications: [
       { id: 'demo-morning', label: 'Morning medicine', reminderTime: '08:00', status: 'taken' },
       { id: 'demo-midday', label: 'Midday medicine', reminderTime: '13:00', status: 'unconfirmed' },
       { id: 'demo-evening', label: 'Evening medicine', reminderTime: '20:00', status: 'unconfirmed' },
     ],
     upcomingCheckIns: [{ id: 'demo-call', contactName: 'Amina Rahman', scheduledAt: sampleCall.toISOString() }],
+    weekChecklist: getDemoChecklist('Asia/Dhaka'),
   };
 }
 
@@ -171,7 +173,56 @@ function medsPanel(meds, detailed = false) {
   }).join('');
   return `<section class="panel" aria-labelledby="medications-heading"><div class="panel-top"><div class="panel-heading">${tile('pill')}<h2 id="medications-heading">${detailed ? 'Daily schedule' : 'Today’s medications'}</h2></div></div>
     ${rows ? `<ul class="rows">${rows}</ul>` : empty('No medication reminders yet. Add one to start your schedule.')}
-    <div class="panel-footer">${button('Add medication', 'add-med', { style: 'quiet', icon: 'plus' })}${detailed ? '' : '<a class="button quiet" href="#medications">View medication schedule</a>'}</div></section>`;
+    <div class="panel-footer">${button('Add medication', 'add-med', { style: 'quiet', icon: 'plus' })}${detailed ? '<a class="inline-link" href="#scan">Scan prescription</a>' : '<a class="button quiet" href="#medications">View medication schedule</a>'}</div></section>`;
+}
+
+function dayShortDate(iso) {
+  return dateText(`${iso}T00:00:00Z`, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+}
+
+function dayChecklistPanel(active) {
+  const days = active?.weekChecklist ?? [];
+  const todayEntry = days.find(day => day.isToday);
+  const completedCount = days.filter(day => day.takenOnTime).length;
+  const elapsedCount = days.filter(day => !day.isFuture).length;
+  const promptAction = todayEntry
+    ? todayEntry.takenOnTime
+      ? `<span class="badge is-taken">${icon('check')} Yes, marked for today</span>`
+      : `<button type="button" class="button yes-btn" data-action="adherence-yes" data-date="${esc(todayEntry.date)}">${icon('check')} Yes</button>`
+    : '';
+  const items = days.map(day => `<button type="button" class="day-check-item${day.takenOnTime ? ' is-checked' : ''}${day.isToday ? ' is-today' : ''}" data-action="toggle-day" data-date="${esc(day.date)}" data-checked="${day.takenOnTime ? 'true' : 'false'}" aria-pressed="${day.takenOnTime ? 'true' : 'false'}"${day.isFuture ? ' disabled' : ''}>
+    <span class="day-circle" aria-hidden="true">${day.takenOnTime ? icon('check') : ''}</span>
+    <span class="day-copy"><span class="day-name">${esc(day.label)}</span><span class="day-meta muted">${day.isToday ? 'Today' : dayShortDate(day.date)}</span></span>
+  </button>`).join('');
+  return `<section class="panel checklist-panel" aria-labelledby="checklist-heading">
+    <div class="panel-top"><div class="panel-heading">${tile('check', 'accent')}<div><h2 id="checklist-heading">Taken on time</h2><p class="muted checklist-sub">${completedCount} of ${elapsedCount} days ticked this week</p></div></div></div>
+    <div class="adherence-prompt"><p><strong>Taken on time today?</strong></p>${promptAction}</div>
+    <div class="day-checklist" role="group" aria-label="Days this week">${items}</div>
+  </section>`;
+}
+
+function orderMedicinePanel(meds) {
+  const quickChips = meds.length
+    ? `<div class="order-chips" aria-label="Your saved medicines">${meds.map(med => `<button type="button" class="button secondary order-chip" data-fill-med="${esc(med.label)}">${esc(med.label)}</button>`).join('')}</div>`
+    : '';
+  return `<section class="panel order-panel" aria-labelledby="order-heading">
+    <div class="panel-top"><div class="panel-heading">${tile('bag')}<div><h2 id="order-heading">Order medicine</h2><p class="muted checklist-sub">Select a medicine or open a pharmacy directly</p></div></div><span class="badge">API preview</span></div>
+    ${quickChips}
+    <form data-form="order" id="order-form">
+      <label>Medicine name<input name="medicineName" maxlength="120" required placeholder="Type or tap a medicine above"></label>
+      <div class="order-row">
+        <label>Quantity<select name="quantity"><option value="1">1 pack / bottle</option><option value="2">2 packs / bottles</option><option value="3">3 packs / bottles</option></select></label>
+        <label>Pharmacy<select name="pharmacy"><option value="arogga">Arogga</option><option value="lazzpharma">Lazz Pharma</option></select></label>
+      </div>
+      <p class="form-error" role="alert"></p>
+      <div class="form-actions">
+        <button type="submit" class="button">Order via API</button>
+        <a class="button secondary" href="https://www.arogga.com/category-home/medicines" rel="noreferrer">Arogga</a>
+        <a class="button secondary" href="https://www.lazzpharma.com/" rel="noreferrer">Lazz Pharma</a>
+      </div>
+      <div id="order-result" class="order-result" role="status" hidden></div>
+    </form>
+  </section>`;
 }
 
 function checkInPanel(checkIns, detailed = false) {
@@ -258,7 +309,7 @@ function render() {
     if (allowMotion) video.play().catch(syncPlaybackButton);
     else syncPlaybackButton();
   }
-  if (current === 'medications') main.innerHTML = `<div class="page-content">${backHome}${intro('Medications', 'Review the times you’ve saved and record doses you’ve taken.')}${active ? medsPanel(meds, true) : `<section class="panel">${unavailable}</section>`}<p class="panel-footer"><a class="inline-link" href="#scan">Scan prescription</a></p></div>`;
+  if (current === 'medications') main.innerHTML = `<div class="page-content med-page">${backHome}${intro('Medications', 'Daily schedule, on-time checklist, and ordering.')}${active ? `<div class="stack">${medsPanel(meds, true)}${dayChecklistPanel(active)}${orderMedicinePanel(meds)}</div>` : `<section class="panel">${unavailable}</section>`}</div>`;
   if (current === 'check-ins') main.innerHTML = `<div class="page-content">${backHome}${intro('Check-ins', 'Plan time to talk with someone you trust.')}${active ? checkInPanel(calls, true) : `<section class="panel">${unavailable}</section>`}</div>`;
   if (current === 'companion') {
     main.innerHTML = `<div class="page-content">${backHome}${intro('Talk with Shongi', companionIntro)}
@@ -392,6 +443,19 @@ async function handleAction(action, id, target) {
   if (action === 'menu') return menuDialog();
   if (action === 'emergency') return emergencyDialog();
   if (action === 'reading') return readingSettings(showDialog);
+  if (action === 'adherence-yes' || action === 'toggle-day') {
+    const date = target?.dataset.date;
+    if (!date) return;
+    const nextTaken = action === 'adherence-yes' ? true : target.dataset.checked !== 'true';
+    if (!session) {
+      setDemoChecklistDay(date, nextTaken);
+      render();
+      return notify(nextTaken ? 'Marked taken on time.' : 'Day mark cleared.');
+    }
+    await request(`/adherence/${date}`, { method: nextTaken ? 'PUT' : 'DELETE' });
+    await refresh();
+    return notify(nextTaken ? 'Marked taken on time.' : 'Day mark cleared.');
+  }
   if (!session && action === 'taken') { demoTaken.add(id); render(); notify('Sample dose recorded.'); return; }
   if (action === 'help') return showDialog('Help & support', '<p class="muted">Use the bottom buttons for Game, Medicine, Food, and Talk. Tap Emergency on Home for urgent numbers, or open More for Check-ins, Pharmacy orders, and Reading settings.</p>');
   if (action === 'close') return dialog.close();
@@ -436,6 +500,23 @@ async function submit(form) {
   const body = Object.fromEntries(new FormData(form));
   const kind = form.dataset.form;
   const id = form.dataset.id;
+  if (kind === 'order') {
+    const medicineName = String(body.medicineName ?? '').trim();
+    if (!medicineName) throw new Error('Enter or choose a medicine name.');
+    const pharmacy = body.pharmacy === 'lazzpharma' ? 'lazzpharma' : 'arogga';
+    const pharmacyLabel = pharmacy === 'lazzpharma' ? 'Lazz Pharma' : 'Arogga';
+    const result = session
+      ? await request('/orders/request', { method: 'POST', body: { medicineName, quantity: Number(body.quantity || 1), pharmacy } })
+      : {
+          directOrderAvailable: false,
+          checkoutUrl: pharmacy === 'lazzpharma' ? 'https://www.lazzpharma.com/' : 'https://www.arogga.com/category-home/medicines',
+          message: 'Direct pharmacy API ordering is not connected yet. Continue on the pharmacy website to confirm price, provide any prescription, and place your order.',
+        };
+    const resultBox = form.querySelector('#order-result');
+    resultBox.hidden = false;
+    resultBox.innerHTML = `<p><strong>${esc(medicineName)}</strong> (${esc(body.quantity || 1)}×) · ${esc(pharmacyLabel)}</p><p class="muted">${esc(result.message)}</p><a class="button" href="${esc(result.checkoutUrl)}" rel="noreferrer">Continue to ${esc(pharmacyLabel)}</a>`;
+    return;
+  }
   if (kind === 'emergency-contact') {
     const phone = String(body.phone ?? '').trim();
     if (phone && !safeTelHref(phone)) throw new Error('Enter a valid phone number with at least 3 digits, or leave both fields blank to clear.');
@@ -478,6 +559,12 @@ async function submit(form) {
 
 document.addEventListener('click', async event => {
   if (event.target.closest('[data-close-dialog]') && dialog.open) dialog.close();
+  const fillMed = event.target.closest('[data-fill-med]');
+  if (fillMed) {
+    const input = document.querySelector('#order-form [name="medicineName"]');
+    if (input) { input.value = fillMed.dataset.fillMed; input.focus(); }
+    return;
+  }
   const target = event.target.closest('[data-action]');
   if (!target) return;
   target.disabled = true;

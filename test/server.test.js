@@ -54,6 +54,22 @@ test('accounts, the daily schedule, dose confirmation, and check-ins work togeth
   const today = (await request('GET', '/today', { token })).data;
   assert.equal(today.medications[0].status, 'unconfirmed');
   assert.equal(today.upcomingCheckIns[0].contactName, 'Sister');
+  assert.equal(today.weekChecklist.length, 7);
+  assert.equal(today.weekChecklist.filter(day => day.isToday).length, 1);
+
+  const markedDay = await request('PUT', `/adherence/${today.date}`, { token });
+  assert.equal(markedDay.status, 200);
+  assert.equal(markedDay.data.takenOnTime, true);
+  assert.equal((await request('GET', '/today', { token })).data.weekChecklist.find(day => day.isToday).takenOnTime, true);
+  assert.equal((await request('PUT', '/adherence/2099-01-01', { token })).status, 400);
+  assert.equal((await request('DELETE', `/adherence/${today.date}`, { token })).status, 204);
+  assert.equal((await request('GET', '/today', { token })).data.weekChecklist.find(day => day.isToday).takenOnTime, false);
+
+  const orderPreview = await request('POST', '/orders/request', { token, body: { medicineName: 'Example', quantity: 2, pharmacy: 'arogga' } });
+  assert.equal(orderPreview.status, 200);
+  assert.equal(orderPreview.data.directOrderAvailable, false);
+  assert.equal(orderPreview.data.checkoutUrl, 'https://www.arogga.com/category-home/medicines');
+  assert.equal((await request('POST', '/orders/request', { token, body: { medicineName: 'Example', quantity: 1, pharmacy: 'unknown' } })).status, 400);
 
   const confirmationPath = `${medicationPath}/confirmations/${today.date}`;
   const confirmations = await Promise.all([

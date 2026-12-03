@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Put, Req } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Put, Req } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { Accounts, type SessionRequest } from './accounts.js';
@@ -13,6 +13,15 @@ const checkInInput = z.object({
   contactName: z.string().trim().min(1).max(80),
   scheduledAt: z.iso.datetime({ offset: true }).refine(value => Date.parse(value) > Date.now(), 'Choose a future time'),
 });
+const orderInput = z.object({
+  medicineName: z.string().trim().min(1).max(120),
+  quantity: z.coerce.number().int().min(1).max(12).default(1),
+  pharmacy: z.enum(['arogga', 'lazzpharma']),
+});
+const pharmacyUrls = {
+  arogga: 'https://www.arogga.com/category-home/medicines',
+  lazzpharma: 'https://www.lazzpharma.com/',
+} as const;
 const medicationFields = 'm.id, m.label, to_char(m.reminder_time, \'HH24:MI\') AS "reminderTime"';
 const checkInFields = 'id, contact_name AS "contactName", scheduled_at AS "scheduledAt"';
 
@@ -26,7 +35,7 @@ export class CareController {
     const [{ date }] = await this.database.query<{ date: string }>(
       "SELECT to_char(now() AT TIME ZONE $1, 'YYYY-MM-DD') AS date", [account.timezone],
     );
-    const [medications, upcomingCheckIns] = await Promise.all([
+    const [medications, upcomingCheckIns, weekChecklist] = await Promise.all([
       this.database.query(`
         SELECT ${medicationFields}, d.confirmed_at AS "confirmedAt",
           CASE WHEN d.confirmed_at IS NULL THEN 'unconfirmed' ELSE 'taken' END AS status
@@ -37,8 +46,25 @@ export class CareController {
         SELECT ${checkInFields} FROM check_ins WHERE account_id = $1 AND scheduled_at >= now()
         ORDER BY scheduled_at, id LIMIT 20
       `, [account.id]),
+      this.database.query(`
+        WITH bounds AS (
+          SELECT (now() AT TIME ZONE $2)::date AS today,
+                 date_trunc('week', (now() AT TIME ZONE $2)::timestamp)::date AS week_start
+        )
+        SELECT to_char(bounds.week_start + d, 'YYYY-MM-DD') AS date,
+               to_char(bounds.week_start + d, 'Dy') AS label,
+               (bounds.week_start + d) = bounds.today AS "isToday",
+               (bounds.week_start + d) > bounds.today AS "isFuture",
+               COALESCE(a.taken_on_time, false) AS "takenOnTime",
+               a.marked_at AS "markedAt"
+        FROM bounds
+        CROSS JOIN generate_series(0, 6) AS d
+        LEFT JOIN daily_adherence a
+          ON a.account_id = $1 AND a.scheduled_date = bounds.week_start + d
+        ORDER BY d
+      `, [account.id, account.timezone]),
     ]);
-    return { date, timezone: account.timezone, medications, upcomingCheckIns };
+    return { date, timezone: account.timezone, medications, upcomingCheckIns, weekChecklist };
   }
 
   @Post('medications')
@@ -117,5 +143,47 @@ export class CareController {
     const [removed] = await this.database.query('DELETE FROM check_ins WHERE id = $1 AND account_id = $2 RETURNING id',
       [id, (await this.accounts.requireSession(request)).id]);
     if (!removed) throw new NotFoundException('Check-in not found');
+  }
+
+  @Put('adherence/:date')
+  async markAdherenceOnTime(@Req() request: SessionRequest, @Param('date') value: string) {
+    const account = await this.accounts.requireSession(request);
+    const date = parse(z.iso.date(), value);
+    const [day] = await this.database.query(`
+      INSERT INTO daily_adherence (account_id, scheduled_date, taken_on_time, marked_at)
+      SELECT $1, $2::date, true, now()
+      WHERE $2::date <= (now() AT TIME ZONE $3)::date
+      ON CONFLICT (account_id, scheduled_date) DO UPDATE
+        SET taken_on_time = true, marked_at = EXCLUDED.marked_at
+      RETURNING to_char(scheduled_date, 'YYYY-MM-DD') AS date,
+                taken_on_time AS "takenOnTime", marked_at AS "markedAt"
+    `, [account.id, date, account.timezone]);
+    if (!day) throw new BadRequestException('Choose today or an earlier date');
+    return day;
+  }
+
+  @Delete('adherence/:date')
+  @HttpCode(204)
+  async clearAdherenceDay(@Req() request: SessionRequest, @Param('date') value: string) {
+    const account = await this.accounts.requireSession(request);
+    const date = parse(z.iso.date(), value);
+    await this.database.query('DELETE FROM daily_adherence WHERE account_id = $1 AND scheduled_date = $2::date',
+      [account.id, date]);
+  }
+
+  @Post('orders/request')
+  @HttpCode(200)
+  async requestOrder(@Req() request: SessionRequest, @Body() body: unknown) {
+    await this.accounts.requireSession(request);
+    const input = parse(orderInput, body);
+    return {
+      kind: 'order-handoff',
+      directOrderAvailable: false,
+      pharmacy: input.pharmacy,
+      medicineName: input.medicineName,
+      quantity: input.quantity,
+      checkoutUrl: pharmacyUrls[input.pharmacy],
+      message: 'Direct pharmacy API ordering is not connected yet. Continue on the pharmacy website to confirm price, provide any prescription, and place your order.',
+    };
   }
 }
