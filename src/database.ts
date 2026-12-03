@@ -1,5 +1,5 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
-import { PGlite } from '@electric-sql/pglite';
+import type { PGlite } from '@electric-sql/pglite';
 import { mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { Pool } from 'pg';
@@ -59,7 +59,8 @@ export class Database implements OnModuleInit, OnModuleDestroy {
 
     const path = process.env.LOCAL_DATABASE_PATH ?? '.data/shongi';
     if (path !== 'memory://') await mkdir(dirname(path), { recursive: true });
-    this.embedded = new PGlite(path);
+    const { PGlite: EmbeddedPostgres } = await import('@electric-sql/pglite');
+    this.embedded = new EmbeddedPostgres(path);
     await this.embedded.exec(schema);
   }
 
